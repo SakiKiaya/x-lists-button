@@ -5,6 +5,7 @@
 // @description  在 X 左側主選單中加入「列表」按鈕，支援高亮、SPA 導頁與響應式版型
 // @author       OpenAI
 // @match        https://x.com/*
+// @icon         https://www.google.com/s2/favicons?sz=64&domain=twitter.com
 // @grant        none
 // @license      MIT
 // ==/UserScript==
