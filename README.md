@@ -2,7 +2,7 @@
 
 在 X（Twitter）左側主選單中加入「列表」按鈕，讓它不必再隱藏在次級選單中。
 
-此腳本專為 **Tampermonkey** 設計，支援 X 側欄的響應式版型切換，並盡可能模擬原生列表按鈕的行為，避免因為單純複製 DOM 而導致整頁重載或誤觸其他功能。
+此腳本專為 **Tampermonkey** 設計，支援 X 側欄的響應式版型切換，並透過 X 自己的前端路由換頁，不會整頁重載。
 
 ---
 
@@ -12,12 +12,11 @@
 - 支援 X 側欄的兩種響應式版型
   - 大視窗：圖示 + 文字
   - 小視窗：僅圖示
-- 視窗尺寸改變時，自動同步按鈕版型
+- 視窗尺寸改變時，按鈕版型隨側欄自動切換
 - 支援目前所在頁面高亮顯示
-- 優先模擬原生「更多 > 列表」的導頁方式
-- 若無法使用原生入口，則 fallback 為 SPA 導頁
+- SPA 導頁，不會整頁重載
+- 支援 Ctrl / Shift 點擊開新分頁或視窗
 - 避免重複插入按鈕
-- 修正 lists 頁面誤觸發「建立新的列表」的問題
 
 ---
 
@@ -62,46 +61,37 @@
 
 ### 1. Sidebar Injection
 
-腳本會偵測 X 左側主選單，找到現有的原生功能項目作為模板，插入一個新的「列表」按鈕。
+以側欄的「個人資料」項目（`svg[data-icon="icon-person"]`）為模板複製一份，換成列表的圖示、文字與連結，插入在它的上方。
 
-### 2. Responsive Layout Sync
+### 2. Responsive Layout
 
-X 的側欄會根據視窗寬度切換版型，因此腳本會在以下情況重新同步按鈕：
+新版 X 側欄以 CSS 變數 `--x-sidebar-expanded` 控制展開與收合，複製出來的按鈕沿用相同 class，會自動切換版型。
 
-* 首次載入
-* SPA 頁面切換
-* 側欄重新渲染
-* 視窗尺寸改變
+### 3. SPA Navigation
 
-### 3. Native-like Navigation
+點擊時呼叫 `history.pushState`，由 X 的前端路由接手換頁到 `/{username}/lists`。
 
-直接複製原始按鈕 DOM 並不會保留 X 前端框架的事件綁定，因此本腳本採用：
+### 4. Re-sync
 
-1. 優先開啟原生「更多」選單
-2. 尋找真正的原生「列表」入口
-3. 觸發原生列表按鈕
-4. 若失敗，再 fallback 到 SPA 導頁
-
-### 4. Exact Lists Route Matching
-
-為避免在 `/i/lists` 頁面誤點到 `/i/lists/create` 的「建立新的列表」按鈕，腳本僅接受以下精準路徑：
-
-* `/i/lists`
-* `/{username}/lists`
+以 `MutationObserver` 監聽 DOM 變動，在換頁或側欄重繪後補回按鈕並更新高亮。
 
 ---
 
 ## Current Version
 
-### v1.4.1
+### v2.0.0
 
-* 修正 lists 頁面誤觸發「建立新的列表」
-* 精準比對真正的列表入口
-* 若當前已在列表頁，點按鈕時不再額外觸發其他頁面內按鈕
+* 支援 X 2026 年 12 月確認的新版側欄
 
 ---
 
 ## Changelog
+
+### v2.0.0
+
+* Support the new X sidebar (`AppTabBar_*` test ids were removed)
+* Navigate through X's router instead of opening the More menu
+* Remove layout detection; the sidebar is now sized by CSS
 
 ### v1.4.1
 
@@ -140,10 +130,9 @@ X 的側欄會根據視窗寬度切換版型，因此腳本會在以下情況重
 
 由於 X 的前端結構經常調整，以下部分未來可能需要更新：
 
-* `nav[aria-label="主要"]`
-* `button[data-testid="AppTabBar_More_Menu"]`
-* 側欄模板項目的 selector
-* 原生「列表」入口在更多選單中的呈現方式
+* `nav svg[data-icon="icon-person"]`（個人資料項目，作為模板）
+* `[data-label]`（項目文字）
+* 前端路由對 `history.pushState` 的攔截
 
 若 X 改版後按鈕消失、無法高亮、或點擊失效，通常是因為 DOM 結構變動，需要重新調整 selector 或事件流程。
 
@@ -162,11 +151,11 @@ X 的側欄會根據視窗寬度切換版型，因此腳本會在以下情況重
 
 ### 點擊後整頁重新載入
 
-這通常代表原生導頁流程未成功命中，腳本 fallback 到較一般的導頁方式。若 X 前端又改版，可能需要更新原生列表入口偵測邏輯。
+請確認你使用的是 **v2.0.0 或以上**。若仍發生，可能是 X 的前端路由又改版。
 
-### 在 lists 頁面點擊後打開「建立新的列表」
+### 出現兩個列表按鈕或行為異常
 
-請確認你使用的是 **v1.4.1 或以上**。
+請確認 Tampermonkey 中沒有同時啟用舊版腳本。
 
 ---
 
@@ -183,7 +172,7 @@ x-lists-button/
 ## Script Name Suggestion
 
 ```text
-X 首頁顯示列表按鈕 v1.4.1
+X 首頁顯示列表按鈕 v2.0.0
 ```
 
 ---
