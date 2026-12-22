@@ -1,10 +1,11 @@
 // ==UserScript==
-// @name         X 首頁顯示列表按鈕 v1.4.1
+// @name         X 首頁顯示列表按鈕 v2.0.0
 // @namespace    https://example.com/tampermonkey
-// @version      1.4.1
-// @description  在 X 左側主選單中加入「列表」按鈕，支援高亮、原生導頁、響應式版型同步，並修正 lists 頁面誤觸發建立新列表
+// @version      2.0.0
+// @description  在 X 左側主選單中加入「列表」按鈕，支援高亮、SPA 導頁與響應式版型
 // @author       OpenAI
 // @match        https://x.com/*
+// @icon         https://www.google.com/s2/favicons?sz=64&domain=twitter.com
 // @grant        none
 // @license      MIT
 // ==/UserScript==
@@ -12,489 +13,84 @@
 (() => {
     'use strict';
 
-    const LOG_PREFIX = '[X Lists Button]';
     const LIST_TEXT = '列表';
     const INJECTED_ATTR = 'data-tm-lists-link';
-    const ACTIVE_ATTR = 'data-tm-lists-active';
-    const BOUND_ATTR = 'data-tm-lists-bound';
-    const MODE_ATTR = 'data-tm-lists-mode';
 
-    const LIST_ICON_PATH = 'M3 4.5C3 3.12 4.12 2 5.5 2h13C19.88 2 21 3.12 21 4.5v15c0 1.38-1.12 2.5-2.5 2.5h-13C4.12 22 3 20.88 3 19.5v-15zM5.5 4c-.28 0-.5.22-.5.5v15c0 .28.22.5.5.5h13c.28 0 .5-.22.5-.5v-15c0-.28-.22-.5-.5-.5h-13zM16 10H8V8h8v2zm-8 2h8v2H8v-2z';
+    // X 原生 icon-lists 的路徑；拿掉內框就是選取中的實心版
+    const ICON_FILLED = 'M8 12v2h8v-2zm0-2h8V8H8zM8 2q-1.02-.01-1.72.04a4 4 0 0 0-1.37.34 3.5 3.5 0 0 0-1.53 1.53c-.22.43-.3.89-.34 1.37Q2.99 5.98 3 7v10q-.01 1.02.04 1.72c.04.48.12.94.34 1.37.34.66.87 1.2 1.53 1.53.43.22.89.3 1.37.34q.7.05 1.72.04h8q1.03.01 1.73-.04c.47-.04.93-.12 1.36-.34a3.5 3.5 0 0 0 1.53-1.53c.22-.43.3-.89.34-1.37q.05-.7.04-1.72V7q.01-1.03-.04-1.72a4 4 0 0 0-.34-1.37 3.5 3.5 0 0 0-1.53-1.53c-.43-.22-.89-.3-1.36-.34Q17.03 1.99 16 2z';
+    const ICON_OUTLINE = `${ICON_FILLED}m8 2c.72 0 1.2 0 1.56.03s.52.08.62.13q.43.23.66.66c.05.1.1.26.13.62.03.37.03.84.03 1.56v10c0 .72 0 1.2-.03 1.56s-.08.52-.13.62a1.5 1.5 0 0 1-.66.66c-.1.05-.26.1-.62.13S16.72 20 16 20H8c-.71 0-1.2 0-1.56-.03a2 2 0 0 1-.62-.13 1.5 1.5 0 0 1-.65-.66c-.06-.1-.1-.27-.14-.62C5 18.2 5 17.72 5 17V7c0-.72 0-1.2.03-1.56.03-.35.08-.52.14-.62q.22-.43.65-.66c.1-.05.27-.1.62-.13C6.81 4 7.3 4 8 4z`;
 
-    let syncScheduled = false;
-    let lastKnownMode = null;
+    const isListsPage = (href) => ['/i/lists', href]
+        .some(base => location.pathname === base || location.pathname.startsWith(`${base}/`));
 
-    const log = (...args) => console.log(LOG_PREFIX, ...args);
-    const warn = (...args) => console.warn(LOG_PREFIX, ...args);
-    const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
-
-    const waitForElement = async (selector, { timeout = 15000, root = document } = {}) => {
-        const start = Date.now();
-        while (Date.now() - start < timeout) {
-            const el = root.querySelector(selector);
-            if (el) return el;
-            await sleep(250);
-        }
-        return null;
-    };
-
-    const waitForElementByPredicate = (predicate, timeout = 3000) => new Promise((resolve) => {
-        const start = Date.now();
-
-        const tick = () => {
-            try {
-                const elements = [...document.querySelectorAll('a, button, div[role="menuitem"], [role="menuitem"]')];
-                const found = elements.find(predicate);
-
-                if (found) {
-                    resolve(found);
-                    return;
-                }
-
-                if (Date.now() - start >= timeout) {
-                    resolve(null);
-                    return;
-                }
-
-                requestAnimationFrame(tick);
-            } catch (error) {
-                warn('waitForElementByPredicate 發生錯誤：', error);
-                resolve(null);
-            }
-        };
-
-        tick();
-    });
-
-    const getCurrentUsername = () => {
-        try {
-            const profileLink = document.querySelector('a[data-testid="AppTabBar_Profile_Link"]');
-            const href = profileLink?.getAttribute('href');
-            if (href && /^\/[^/]+$/.test(href)) {
-                return href.slice(1);
-            }
-        } catch (error) {
-            warn('取得 username 失敗：', error);
-        }
-        return null;
-    };
-
-    const getListHref = (username) => username ? `/${username}/lists` : '/i/lists';
-
-    const getListPaths = (username) => {
-        const paths = ['/i/lists'];
-        if (username) paths.push(`/${username}/lists`);
-        return paths;
-    };
-
-    const isListsPage = (username) => {
-        const path = window.location.pathname;
-        return getListPaths(username).some(base => path === base || path.startsWith(`${base}/`));
-    };
-
-    const isExactListsHref = (href, username) => {
-        if (!href) return false;
-
-        const allowed = ['/i/lists'];
-        if (username) {
-            allowed.push(`/${username}/lists`);
-        }
-
-        return allowed.includes(href);
-    };
-
-    const getMainNav = () => document.querySelector('nav[aria-label="主要"]');
-
-    const getTemplateLink = (nav) => {
-        if (!nav) return null;
-
-        const selectors = [
-            'a[data-testid="AppTabBar_Bookmarks_Link"]',
-            'a[data-testid="AppTabBar_Explore_Link"]',
-            'a[data-testid="AppTabBar_Notifications_Link"]',
-            'a[data-testid="AppTabBar_DirectMessage_Link"]',
-            'a[data-testid="AppTabBar_Profile_Link"]',
-            'a[href="/i/bookmarks"]',
-            'a[href="/explore"]',
-            'a[href="/notifications"]',
-            'a[href="/i/chat"]'
-        ];
-
-        for (const selector of selectors) {
-            const link = nav.querySelector(selector);
-            if (link) return link;
-        }
-
-        return null;
-    };
-
-    const detectNavMode = (templateLink) => {
-        if (!templateLink) return 'unknown';
-
-        const textContainer = templateLink.querySelector('div[dir="ltr"]');
-        const hasMeaningfulText = [...templateLink.querySelectorAll('span')]
-            .some(span => {
-                const text = span.textContent?.trim();
-                return !!text && text !== ' ';
-            });
-
-        if (textContainer && hasMeaningfulText) return 'full';
-        return 'icon';
-    };
-
-    const replaceIconByTemplateSvg = (link) => {
-        const svg = link.querySelector('svg');
-        const path = svg?.querySelector('path');
-
-        if (!svg || !path) return;
-        path.setAttribute('d', LIST_ICON_PATH);
-    };
-
-    const replaceFirstMeaningfulText = (root, text) => {
-        const spans = root.querySelectorAll('span');
-        for (const span of spans) {
-            const value = span.textContent?.trim();
-            if (value && value !== ' ') {
-                span.textContent = text;
-                return true;
-            }
-        }
-        return false;
-    };
-
-    const normalizeFullModeTextAlignment = (link) => {
-        const textContainer = link.querySelector('div[dir="ltr"]');
-        if (!textContainer) return;
-
-        textContainer.style.display = 'flex';
-        textContainer.style.alignItems = 'center';
-        textContainer.style.justifyContent = 'flex-start';
-        textContainer.style.textAlign = 'left';
-    };
-
-    const cleanupForIconMode = (link) => {
-        const textContainers = [...link.querySelectorAll('div[dir="ltr"]')];
-        textContainers.forEach(el => el.remove());
-
+    const buildListsLink = (profileLink) => {
+        const link = profileLink.cloneNode(true);
+        ['id', 'data-testid', 'data-status', 'data-base-ui-tooltip-trigger'].forEach(name => link.removeAttribute(name));
+        link.classList.remove('active');
+        link.setAttribute(INJECTED_ATTR, 'true');
         link.setAttribute('aria-label', LIST_TEXT);
-        link.setAttribute('title', LIST_TEXT);
-    };
+        link.title = LIST_TEXT;
 
-    const cleanupForFullMode = (link) => {
-        replaceFirstMeaningfulText(link, LIST_TEXT);
-        normalizeFullModeTextAlignment(link);
-        link.setAttribute('aria-label', LIST_TEXT);
-        link.removeAttribute('title');
-    };
+        // 原生項目疊了空心、實心兩個 svg，只留一個並自行切換路徑
+        const [svg, ...otherSvgs] = link.querySelectorAll('svg');
+        otherSvgs.forEach(el => el.parentElement.remove());
+        svg.parentElement.classList.remove('opacity-0');
+        svg.dataset.icon = 'icon-lists';
+        svg.innerHTML = '<path fill-rule="evenodd" clip-rule="evenodd"></path>';
 
-    const setActiveStyle = (link, active) => {
-        const svg = link.querySelector('svg');
-        const textContainer = link.querySelector('div[dir="ltr"]');
-        const mainTextSpan = [...link.querySelectorAll('span')].find(span => {
-            const txt = span.textContent?.trim();
-            return txt && txt !== ' ';
+        const label = link.querySelector('[data-label]');
+        label.dataset.label = LIST_TEXT;
+        label.textContent = LIST_TEXT;
+
+        link.addEventListener('click', (event) => {
+            // 保留 Ctrl / Shift 等開新分頁的瀏覽器行為
+            if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+            event.preventDefault();
+
+            // X 的路由會攔截 history.pushState，直接呼叫即可換頁而不重載
+            const href = link.getAttribute('href');
+            if (location.pathname !== href) history.pushState({}, '', href);
         });
 
-        link.setAttribute(ACTIVE_ATTR, active ? 'true' : 'false');
-
-        if (active) {
-            link.setAttribute('aria-current', 'page');
-        } else {
-            link.removeAttribute('aria-current');
-        }
-
-        if (svg) {
-            svg.style.color = active ? 'rgb(239, 243, 244)' : '';
-        }
-
-        if (textContainer) {
-            textContainer.style.color = active ? 'rgb(239, 243, 244)' : 'rgb(231, 233, 234)';
-            textContainer.style.fontWeight = active ? '700' : '';
-        }
-
-        if (mainTextSpan) {
-            mainTextSpan.style.fontWeight = active ? '700' : '';
-        }
+        return link;
     };
 
-    const spaNavigate = (url) => {
-        try {
-            if (!url) return;
-            if (location.pathname === url) return;
+    const syncListsButton = () => {
+        // 只有桌面側欄的項目有 data-label；手機版抽屜已內建「列表」，不需插入
+        const profileLink = document.querySelector('nav a:has([data-label]) svg[data-icon="icon-person"]')?.closest('a');
+        if (!profileLink) return;
 
-            history.pushState({}, '', url);
-            window.dispatchEvent(new PopStateEvent('popstate'));
-        } catch (error) {
-            warn('SPA 導頁失敗：', error);
-            location.assign(url);
-        }
-    };
-
-    const isLikelyNativeListsItem = (el) => {
-        try {
-            const username = getCurrentUsername();
-            const href = el.getAttribute?.('href') || '';
-            const text = el.textContent?.trim() || '';
-            const ariaLabel = el.getAttribute?.('aria-label') || '';
-
-            if (isExactListsHref(href, username)) {
-                return true;
-            }
-
-            if (text === LIST_TEXT) {
-                return true;
-            }
-
-            if (ariaLabel === LIST_TEXT) {
-                return true;
-            }
-
-            return false;
-        } catch (error) {
-            warn('判斷原生列表項目失敗：', error);
-            return false;
-        }
-    };
-
-    const openNativeLists = async (fallbackUrl) => {
-        try {
-            const username = getCurrentUsername();
-
-            if (isListsPage(username)) {
-                return;
-            }
-
-            const moreButton = document.querySelector('button[data-testid="AppTabBar_More_Menu"]');
-
-            if (!moreButton) {
-                spaNavigate(fallbackUrl);
-                return;
-            }
-
-            moreButton.click();
-
-            const nativeListsItem = await waitForElementByPredicate((el) => {
-                if (!isLikelyNativeListsItem(el)) return false;
-                if (el.closest(`a[${INJECTED_ATTR}="true"]`)) return false;
-                return true;
-            }, 2500);
-
-            if (nativeListsItem) {
-                nativeListsItem.click();
-                return;
-            }
-
-            spaNavigate(fallbackUrl);
-        } catch (error) {
-            warn('開啟原生列表失敗，改用 fallback：', error);
-            spaNavigate(fallbackUrl);
-        }
-    };
-
-    const bindListsClickBehavior = (link) => {
-        if (!link || link.getAttribute(BOUND_ATTR) === 'true') return;
-
-        link.setAttribute(BOUND_ATTR, 'true');
-
-        link.addEventListener('click', async (event) => {
-            try {
-                event.preventDefault();
-                event.stopPropagation();
-
-                const href = link.getAttribute('href') || '/i/lists';
-                await openNativeLists(href);
-            } catch (error) {
-                warn('列表按鈕 click 處理失敗：', error);
-                const href = link.getAttribute('href');
-                if (href) spaNavigate(href);
-            }
-        }, true);
-    };
-
-    const getInjectedLink = (nav) => nav?.querySelector(`a[${INJECTED_ATTR}="true"]`) || null;
-
-    const removeInjectedLink = () => {
-        document.querySelectorAll(`a[${INJECTED_ATTR}="true"]`).forEach(el => el.remove());
-    };
-
-    const buildListsLink = (templateLink, username, mode) => {
-        const clonedLink = templateLink.cloneNode(true);
-        const href = getListHref(username);
-
-        clonedLink.setAttribute('href', href);
-        clonedLink.setAttribute(INJECTED_ATTR, 'true');
-        clonedLink.setAttribute(MODE_ATTR, mode);
-        clonedLink.removeAttribute('data-testid');
-        clonedLink.removeAttribute('aria-current');
-
-        replaceIconByTemplateSvg(clonedLink);
-
-        if (mode === 'icon') {
-            cleanupForIconMode(clonedLink);
-        } else {
-            cleanupForFullMode(clonedLink);
+        let link = document.querySelector(`a[${INJECTED_ATTR}]`);
+        if (!link) {
+            link = buildListsLink(profileLink);
+            profileLink.before(link);
         }
 
-        bindListsClickBehavior(clonedLink);
-        return clonedLink;
+        const href = `${profileLink.getAttribute('href')}/lists`;
+        const active = isListsPage(href);
+
+        link.setAttribute('href', href);
+        if (active) link.setAttribute('aria-current', 'page');
+        else link.removeAttribute('aria-current');
+        link.querySelector('path').setAttribute('d', active ? ICON_FILLED : ICON_OUTLINE);
+        link.querySelector('[data-label]').style.fontWeight = active ? '700' : '500';
     };
 
-    const insertListsButton = async () => {
-        try {
-            const nav = await waitForElement('nav[aria-label="主要"]');
-            if (!nav) return;
-
-            const username = getCurrentUsername();
-            const templateLink = getTemplateLink(nav);
-
-            if (!templateLink) {
-                warn('找不到可複製的單一選單項目');
-                return;
-            }
-
-            const currentMode = detectNavMode(templateLink);
-            const existing = getInjectedLink(nav);
-            const existingMode = existing?.getAttribute(MODE_ATTR) || null;
-
-            if (existing && existingMode === currentMode) {
-                const expectedHref = getListHref(username);
-                if (existing.getAttribute('href') !== expectedHref) {
-                    existing.setAttribute('href', expectedHref);
-                }
-                return;
-            }
-
-            if (existing) {
-                existing.remove();
-            }
-
-            const listsLink = buildListsLink(templateLink, username, currentMode);
-
-            const profileLink = nav.querySelector('a[data-testid="AppTabBar_Profile_Link"]');
-            const moreButton = nav.querySelector('button[data-testid="AppTabBar_More_Menu"]');
-
-            if (profileLink) {
-                nav.insertBefore(listsLink, profileLink);
-            } else if (moreButton) {
-                nav.insertBefore(listsLink, moreButton);
-            } else {
-                nav.appendChild(listsLink);
-            }
-
-            lastKnownMode = currentMode;
-            log(`已插入列表按鈕，模式：${currentMode}`);
-        } catch (error) {
-            warn('插入列表按鈕失敗：', error);
-        }
-    };
-
-    const updateListsButtonState = () => {
-        try {
-            const username = getCurrentUsername();
-            const active = isListsPage(username);
-            const links = document.querySelectorAll(`a[${INJECTED_ATTR}="true"]`);
-
-            links.forEach(link => {
-                const expectedHref = getListHref(username);
-                if (link.getAttribute('href') !== expectedHref) {
-                    link.setAttribute('href', expectedHref);
-                }
-                setActiveStyle(link, active);
-                bindListsClickBehavior(link);
-            });
-        } catch (error) {
-            warn('更新列表按鈕狀態失敗：', error);
-        }
-    };
-
-    const syncListsButton = async () => {
-        try {
-            await insertListsButton();
-            updateListsButtonState();
-        } catch (error) {
-            warn('同步列表按鈕失敗：', error);
-        }
-    };
-
+    let syncScheduled = false;
     const scheduleSync = () => {
         if (syncScheduled) return;
         syncScheduled = true;
-
-        requestAnimationFrame(async () => {
+        requestAnimationFrame(() => {
             syncScheduled = false;
-            await syncListsButton();
-        });
-    };
-
-    const installUrlObserver = () => {
-        let lastUrl = location.href;
-
-        const check = () => {
-            if (location.href !== lastUrl) {
-                lastUrl = location.href;
-                scheduleSync();
+            try {
+                syncListsButton();
+            } catch (error) {
+                console.warn('[X Lists Button] 同步列表按鈕失敗：', error);
             }
-        };
-
-        const originalPushState = history.pushState;
-        history.pushState = function (...args) {
-            const result = originalPushState.apply(this, args);
-            check();
-            return result;
-        };
-
-        const originalReplaceState = history.replaceState;
-        history.replaceState = function (...args) {
-            const result = originalReplaceState.apply(this, args);
-            check();
-            return result;
-        };
-
-        window.addEventListener('popstate', check);
-        setInterval(check, 1000);
-    };
-
-    const installMutationObserver = () => {
-        const observer = new MutationObserver(() => {
-            scheduleSync();
-        });
-
-        observer.observe(document.body, {
-            childList: true,
-            subtree: true
         });
     };
 
-    const installResizeObserver = () => {
-        let resizeTimer = null;
-
-        window.addEventListener('resize', () => {
-            clearTimeout(resizeTimer);
-            resizeTimer = setTimeout(() => {
-                const nav = getMainNav();
-                const templateLink = getTemplateLink(nav);
-                const mode = detectNavMode(templateLink);
-
-                if (mode !== lastKnownMode) {
-                    removeInjectedLink();
-                    lastKnownMode = mode;
-                }
-
-                scheduleSync();
-            }, 120);
-        });
-    };
-
-    const init = async () => {
-        try {
-            await syncListsButton();
-            installUrlObserver();
-            installMutationObserver();
-            installResizeObserver();
-        } catch (error) {
-            warn('初始化失敗：', error);
-        }
-    };
-
-    init();
+    // SPA 換頁與側欄重繪都會變動 DOM，監聽這裡就夠了
+    new MutationObserver(scheduleSync).observe(document.body, { childList: true, subtree: true });
+    scheduleSync();
 })();
