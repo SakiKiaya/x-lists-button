@@ -56,7 +56,8 @@
     };
 
     const syncListsButton = () => {
-        const profileLink = document.querySelector('nav svg[data-icon="icon-person"]')?.closest('a');
+        // 只有桌面側欄的項目有 data-label；手機版抽屜已內建「列表」，不需插入
+        const profileLink = document.querySelector('nav a:has([data-label]) svg[data-icon="icon-person"]')?.closest('a');
         if (!profileLink) return;
 
         let link = document.querySelector(`a[${INJECTED_ATTR}]`);
